@@ -155,11 +155,17 @@ static int file_sha256(const wchar_t *path, char out[65]) {
     return ok;
 }
 
-static int run_wait(wchar_t *cmd, const wchar_t *dir) {
+/* (log: the program's output goes to that file, so a failure can say what it printed) */
+static int run_wait(wchar_t *cmd, const wchar_t *dir, const wchar_t *log) {
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    HANDLE out = log ? CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, 0, NULL) : INVALID_HANDLE_VALUE;
     si.dwFlags = STARTF_USESHOWWINDOW, si.wShowWindow = SW_HIDE;
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) return -1;
+    if (out != INVALID_HANDLE_VALUE) si.dwFlags |= STARTF_USESTDHANDLES, si.hStdOutput = si.hStdError = out;
+    const BOOL started = CreateProcessW(NULL, cmd, NULL, NULL, out != INVALID_HANDLE_VALUE, CREATE_NO_WINDOW, NULL, dir, &si, &pi);
+    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    if (!started) return -1;
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
@@ -595,7 +601,21 @@ static DWORD WINAPI work(LPVOID unused) {
             mkdirs(dest);
             GetSystemDirectoryW(sys, MAX_PATH);
             swprintf(tarcmd, 2 * MAX_PATH + 64, L"\"%ls\\tar.exe\" -xf \"%ls\" -C \"%ls\"", sys, zip, dest);
-            if (run_wait(tarcmd, dest) != 0) fail(L"Unpacking part %d of %d failed (Windows' tar.exe). Is there enough free space on C:?", i + 1, nparts);
+            /* (issue 1148: it said "free space on C:" with 40 GB free there and %LOCALAPPDATA% linked to another drive. Now it
+               shows what tar.exe printed and the space free where it unpacks, on whichever drive that really is) */
+            wchar_t tarlog[MAX_PATH];
+            swprintf(tarlog, MAX_PATH, L"%ls\\tar-output.txt", downloads);
+            if (run_wait(tarcmd, dest, tarlog) != 0) {
+                char said[256];
+                wchar_t wsaid[256];
+                ULARGE_INTEGER avail = {0};
+                read_small(tarlog, said, sizeof said);
+                MultiByteToWideChar(CP_ACP, 0, said, -1, wsaid, 256);
+                GetDiskFreeSpaceExW(dest, &avail, NULL, NULL);
+                fail(L"Unpacking part %d of %d failed (Windows' tar.exe: %ls). %llu GB are free where it unpacks, in %ls.", i + 1,
+                     nparts, wsaid[0] ? wsaid : L"no message", avail.QuadPart >> 30, base);
+            }
+            DeleteFileW(tarlog);
             if (strcmp(p->from, "-") && strcmp(p->to, "-")) {   /* (llvm-mingw-<version>-ucrt-x86_64 -> llvm-mingw) */
                 wchar_t from[MAX_PATH], to[MAX_PATH], wf[260], wt[260];
                 w(p->from, wf, 260), w(p->to, wt, 260);
