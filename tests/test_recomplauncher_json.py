@@ -15,8 +15,10 @@ class RecompLauncherJsonTests(unittest.TestCase):
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["format"], 1)
         menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-        rows = {re.sub(" ", "_", name.lower()) for name in re.findall(r'\{TAB_[A-Z]+, "([^"]+)"', menu)}
-        rows.add("output_res")   # (vk_menu.cpp ini_key: the one row whose key is not its name)
+        ini_key = menu.split("const char* ini_key(const Row& r) {", 1)[1].split("\n}", 1)[0]
+        overrides = dict(re.findall(r'if \(r\.value == &opts\.(\w+)\) return "([^"]+)";', ini_key))
+        rows = {overrides.get(option, name.lower().replace(" ", "_"))
+                for name, option in re.findall(r'\{TAB_[A-Z]+, "([^"]+)", &opts\.(\w+)', menu)}
         keys = {key for setting in manifest["settings"] for choice in setting["choices"] for key in choice["set"]}
         self.assertTrue(keys)
         self.assertEqual(keys - rows, set())
